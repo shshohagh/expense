@@ -9,9 +9,10 @@ interface AiCategorySuggestionBadgeProps {
   type?: 'INCOME' | 'EXPENSE';
   categories: Category[];
   currentCategoryId: string;
-  onSelectCategory: (categoryId: string, categoryName: string) => void;
+  onSelectCategory: (categoryId: string, categoryName?: string) => void;
   userId?: string;
   className?: string;
+  autoSelect?: boolean;
 }
 
 export default function AiCategorySuggestionBadge({
@@ -21,7 +22,8 @@ export default function AiCategorySuggestionBadge({
   currentCategoryId,
   onSelectCategory,
   userId,
-  className = ''
+  className = '',
+  autoSelect = false
 }: AiCategorySuggestionBadgeProps) {
   const [loading, setLoading] = useState(false);
   const [suggestion, setSuggestion] = useState<CategorySuggestionResult | null>(null);
@@ -47,10 +49,14 @@ export default function AiCategorySuggestionBadge({
       const res = await suggestCategoryForDescription(trimmed, type, categories);
       setSuggestion(res);
       setLoading(false);
+
+      if (autoSelect && res && res.suggestedCategoryId && (!currentCategoryId || currentCategoryId === 'uncategorized')) {
+        onSelectCategory(res.suggestedCategoryId, res.suggestedCategoryName);
+      }
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [description, type, categories]);
+  }, [description, type, categories, autoSelect, currentCategoryId, onSelectCategory]);
 
   const handleManualSuggest = async () => {
     const trimmed = description.trim();

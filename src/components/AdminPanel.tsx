@@ -315,8 +315,8 @@ export default function AdminPanel() {
       <header>
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h1 className="text-3xl font-bold tracking-tight">Admin</h1>
-            <p className="text-muted-foreground">Manage users and permissions.</p>
+            <h1 className="text-3xl font-bold tracking-tight">ACL & Permissions</h1>
+            <p className="text-muted-foreground">Manage access control list, users, roles, and permissions.</p>
           </div>
           <div className="flex items-center gap-2">
             {activeTab === 'users' && (

@@ -11,8 +11,6 @@ import UserActivity from './components/UserActivity';
 import Reports from './components/Reports';
 import Ledger from './components/Ledger';
 import Settings from './components/Settings';
-import Quotations from './components/Quotations';
-import PublicQuotationView from './components/PublicQuotationView';
 import CommandPalette, { AppView } from './components/CommandPalette';
 import TopBalanceSparkline from './components/TopBalanceSparkline';
 import AiInsightsModule from './components/AiInsightsModule';
@@ -38,6 +36,8 @@ import {
   Sun,
   Moon,
   Settings as SettingsIcon,
+  Settings2,
+  Shield,
   BookOpen,
   Search,
   Sparkles
@@ -48,20 +48,11 @@ type View = AppView;
 
 export default function App() {
   const { isAuthenticated, isLoading, user, logout } = useAuth();
-  const [publicQuotationId, setPublicQuotationId] = useState<string | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [currentView, setCurrentView] = useState<View>('dashboard');
   const [shouldOpenNewTransaction, setShouldOpenNewTransaction] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [targetTransactionId, setTargetTransactionId] = useState<string | null>(null);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const qId = params.get('q');
-    if (qId) {
-      setPublicQuotationId(qId);
-    }
-  }, []);
   const [openMenus, setOpenMenus] = useState<Set<string>>(new Set());
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -179,7 +170,6 @@ export default function App() {
     { id: 'dashboard', label: t('dashboard', lang), icon: LayoutDashboard },
     { id: 'ai_insights', label: 'AI Insights', icon: Sparkles },
     { id: 'transactions', label: t('transactions', lang), icon: Receipt },
-    { id: 'quotations', label: 'Quotations', icon: FileText },
     { 
       id: 'reports', 
       label: t('reports', lang), 
@@ -191,19 +181,32 @@ export default function App() {
     { id: 'annual_breakdown', label: 'Annual Breakdown', icon: FileText, parentId: 'reports' },
     { id: 'activity', label: 'Activity', icon: History, parentId: 'reports' },
     { id: 'recurring', label: t('recurring', lang), icon: Repeat },
-    ...(user?.permissions?.includes('manage_categories') || user?.role === 'SUPER_ADMIN' ? [
-      { id: 'categories', label: t('categories', lang), icon: Tags }
-    ] : []),
-    ...(user?.permissions?.includes('view_admin_panel') || user?.role === 'SUPER_ADMIN' ? [
-      { id: 'admin', label: t('admin', lang), icon: Users }
-    ] : []),
-    { id: 'profile', label: t('profile', lang), icon: UserCircle },
-    { id: 'settings', label: 'Settings', icon: SettingsIcon },
-  ], [lang, user?.permissions, user?.role]);
+    { 
+      id: 'setup', 
+      label: t('setup', lang) || 'Setup', 
+      icon: Settings2, 
+      hasChildren: true 
+    },
+    { id: 'categories', label: t('categories', lang) || 'Category', icon: Tags, parentId: 'setup' },
+    { id: 'admin', label: 'ACL', icon: Shield, parentId: 'setup' },
+    { id: 'profile', label: t('profile', lang) || 'Profile', icon: UserCircle, parentId: 'setup' },
+    { id: 'settings', label: t('settings', lang) || 'Settings', icon: SettingsIcon, parentId: 'setup' },
+  ], [lang]);
 
   const topLevelItems = React.useMemo(() => {
     return navItems.filter((item: any) => !item.parentId);
   }, [navItems]);
+
+  useEffect(() => {
+    const activeItem = navItems.find((item: any) => item.id === currentView);
+    if (activeItem && (activeItem as any).parentId) {
+      setOpenMenus(prev => {
+        const next = new Set(prev);
+        next.add((activeItem as any).parentId);
+        return next;
+      });
+    }
+  }, [currentView, navItems]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -299,16 +302,6 @@ export default function App() {
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [topLevelItems]);
-
-  if (publicQuotationId) {
-    return (
-      <PublicQuotationView 
-        quotationId={publicQuotationId} 
-        theme={theme} 
-        toggleTheme={toggleTheme} 
-      />
-    );
-  }
 
   if (isLoading) {
     return (
@@ -617,7 +610,6 @@ export default function App() {
                   onClearTargetTransactionId={() => setTargetTransactionId(null)}
                 />
               )}
-              {currentView === 'quotations' && <Quotations />}
               {currentView === 'recurring' && <RecurringTransactions />}
               {currentView === 'ledger' && <Ledger transactions={transactions} currency={currency} lang={lang} />}
               {currentView === 'monthly_cash_flow' && <Reports focusedReport="monthly" />}

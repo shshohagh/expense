@@ -35,7 +35,6 @@ export type AppView =
   | 'dashboard' 
   | 'ai_insights'
   | 'transactions' 
-  | 'quotations' 
   | 'admin' 
   | 'profile' 
   | 'categories' 
@@ -153,13 +152,6 @@ export default function CommandPalette({
         keywords: ['bookkeeping', 'debit', 'credit', 'accounting', 'journal', 'export']
       },
       {
-        id: 'quotations',
-        title: 'Quotations & Estimates',
-        subtitle: 'Create, manage, and share price quotations with clients',
-        icon: FileText,
-        keywords: ['estimates', 'proposals', 'quotes', 'share', 'pdf', 'pricing']
-      },
-      {
         id: 'reports',
         title: 'Financial Reports',
         subtitle: 'Detailed revenue, expenditure, and category analysis',
@@ -194,33 +186,33 @@ export default function CommandPalette({
         icon: History,
         keywords: ['audit', 'history', 'logs', 'security', 'events']
       },
-      ...(canManageCategories ? [{
+      {
         id: 'categories' as AppView,
-        title: 'Categories Management',
+        title: 'Category Setup',
         subtitle: 'Customize income and expense classification tags',
         icon: Tags,
-        keywords: ['tags', 'labels', 'custom', 'organize', 'grouping']
-      }] : []),
-      ...(canViewAdmin ? [{
+        keywords: ['setup', 'categories', 'tags', 'labels', 'custom', 'organize', 'grouping']
+      },
+      {
         id: 'admin' as AppView,
-        title: 'Admin Panel',
-        subtitle: 'User access control, approvals, and system permissions',
+        title: 'ACL (Access Control List)',
+        subtitle: 'User access control, approvals, roles, and system permissions',
         icon: Users,
-        keywords: ['users', 'roles', 'permissions', 'super admin', 'access']
-      }] : []),
+        keywords: ['setup', 'acl', 'admin', 'users', 'roles', 'permissions', 'super admin', 'access']
+      },
       {
         id: 'profile',
         title: 'User Profile',
         subtitle: 'Account details, language preferences, and currency settings',
         icon: UserCircle,
-        keywords: ['account', 'user', 'password', 'currency', 'language', 'avatar']
+        keywords: ['setup', 'profile', 'account', 'user', 'password', 'currency', 'language', 'avatar']
       },
       {
         id: 'settings',
         title: 'System Settings',
         subtitle: 'Application configuration, display, and data preferences',
         icon: SettingsIcon,
-        keywords: ['config', 'theme', 'options', 'defaults', 'data']
+        keywords: ['setup', 'settings', 'config', 'theme', 'options', 'defaults', 'data']
       }
     ];
 
