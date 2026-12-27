@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { enableNetwork, disableNetwork, db } from '../firebase';
 
 interface OfflineSyncContextType {
   isOnline: boolean;
@@ -27,7 +26,6 @@ export const OfflineSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [isOnline, setIsOnline] = useState<boolean>(() => 
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
-  const [isFirestoreConnected, setIsFirestoreConnected] = useState<boolean>(true);
   const [isSimulatingOffline, setIsSimulatingOffline] = useState<boolean>(false);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(new Date());
@@ -35,23 +33,14 @@ export const OfflineSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const handleOnline = async () => {
+    const handleOnline = () => {
       setIsOnline(true);
-      if (!isSimulatingOffline) {
-        try {
-          await enableNetwork(db);
-          setIsFirestoreConnected(true);
-          setLastSyncTime(new Date());
-          setPendingSyncCount(0);
-        } catch (e) {
-          console.warn('Error enabling Firestore network on online event:', e);
-        }
-      }
+      setLastSyncTime(new Date());
+      setPendingSyncCount(0);
     };
 
-    const handleOffline = async () => {
+    const handleOffline = () => {
       setIsOnline(false);
-      setIsFirestoreConnected(false);
     };
 
     window.addEventListener('online', handleOnline);
@@ -61,42 +50,31 @@ export const OfflineSyncProvider: React.FC<{ children: React.ReactNode }> = ({ c
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [isSimulatingOffline]);
+  }, []);
 
   const toggleSimulateOffline = async () => {
-    try {
-      if (isFirestoreConnected) {
-        await disableNetwork(db);
-        setIsFirestoreConnected(false);
-        setIsSimulatingOffline(true);
-      } else {
-        await enableNetwork(db);
-        setIsFirestoreConnected(true);
-        setIsSimulatingOffline(false);
+    setIsSimulatingOffline(prev => {
+      const next = !prev;
+      if (!next) {
         setLastSyncTime(new Date());
       }
-    } catch (err) {
-      console.error('Error toggling network simulation:', err);
-    }
+      return next;
+    });
   };
 
   const forceSync = async () => {
-    try {
-      await enableNetwork(db);
-      setIsFirestoreConnected(true);
-      setIsSimulatingOffline(false);
-      setLastSyncTime(new Date());
-      setPendingSyncCount(0);
-    } catch (err) {
-      console.error('Error forcing network sync:', err);
-    }
+    setIsSimulatingOffline(false);
+    setLastSyncTime(new Date());
+    setPendingSyncCount(0);
   };
+
+  const effectiveOnline = isOnline && !isSimulatingOffline;
 
   return (
     <OfflineSyncContext.Provider
       value={{
-        isOnline: isOnline && isFirestoreConnected,
-        isFirestoreConnected,
+        isOnline: effectiveOnline,
+        isFirestoreConnected: effectiveOnline,
         isSimulatingOffline,
         pendingSyncCount,
         lastSyncTime,

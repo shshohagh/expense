@@ -1,4 +1,4 @@
-import { auth } from '../firebase';
+import { getAuthToken } from './authToken';
 
 export interface CategorySuggestionResult {
   suggestedCategoryId: string | null;
@@ -17,8 +17,7 @@ export async function suggestCategoryForDescription(
   if (!description || !description.trim()) return null;
 
   try {
-    const user = auth.currentUser;
-    const token = user ? await user.getIdToken() : '';
+    const token = getAuthToken();
 
     const res = await fetch('/api/ai/suggest-category', {
       method: 'POST',
@@ -53,8 +52,7 @@ export async function batchSuggestCategoriesForItems(
   if (!items || items.length === 0) return [];
 
   try {
-    const user = auth.currentUser;
-    const token = user ? await user.getIdToken() : '';
+    const token = getAuthToken();
 
     const res = await fetch('/api/ai/batch-suggest-categories', {
       method: 'POST',

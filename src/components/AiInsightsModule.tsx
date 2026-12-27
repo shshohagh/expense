@@ -37,6 +37,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { formatCurrency, t } from '../utils/i18n';
 import { useAuth } from '../contexts/AuthContext';
 import { useOfflineSync } from '../contexts/OfflineSyncContext';
+import { getAuthToken } from '../services/authToken';
 
 interface AiInsightsModuleProps {
   transactions: Transaction[];
@@ -102,7 +103,7 @@ export default function AiInsightsModule({ transactions, onNavigateToTransaction
     setError(null);
 
     try {
-      const token = localStorage.getItem('auth_token');
+      const token = getAuthToken();
       const response = await fetch('/api/ai/spending-insights', {
         method: 'POST',
         headers: {

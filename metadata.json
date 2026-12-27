@@ -1,6 +1,6 @@
 {
   "name": "Expense",
   "description": "A full-stack expense tracker with RBAC, admin approval, and multi-tenant privacy.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

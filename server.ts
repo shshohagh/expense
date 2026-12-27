@@ -6,12 +6,13 @@ import bcrypt from "bcryptjs";
 import db from "./src/db.js";
 import { fileURLToPath } from "url";
 import * as xlsx from "xlsx";
+import crypto from "crypto";
 import { GoogleGenAI, Type } from "@google/genai";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const JWT_SECRET = process.env.JWT_SECRET || "super-secret-key";
+const JWT_SECRET = process.env.JWT_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
 
 let genAIClient: GoogleGenAI | null = null;
 const getGenAI = () => {
@@ -109,53 +110,38 @@ function fallbackSuggestCategory(description: string, type: string = 'EXPENSE', 
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '25mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
   // --- Auth Middleware ---
   const authenticateToken = (req: any, res: any, next: any) => {
     const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.split(' ')[1];
-
-    if (!token) return res.status(401).json({ error: "Unauthorized" });
-
-    jwt.verify(token, JWT_SECRET, (err: any, user: any) => {
-      if (err) return res.status(403).json({ error: "Forbidden" });
-      req.user = user;
-      next();
-    });
-  };
-
-  const aiAuthMiddleware = (req: any, res: any, next: any) => {
-    const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.split(' ')[1];
+    const token = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
 
     if (!token) {
-      req.user = { id: 1, email: 'app-user@example.com', role: 'USER' };
-      return next();
+      return res.status(401).json({ error: "Unauthorized" });
     }
 
-    jwt.verify(token, JWT_SECRET, (err: any, user: any) => {
-      if (!err && user) {
-        req.user = user;
-        return next();
+    jwt.verify(token, JWT_SECRET, (err: any, decoded: any) => {
+      if (err || !decoded || !decoded.id) {
+        return res.status(401).json({ error: "Invalid or expired session" });
       }
-      try {
-        const decoded: any = jwt.decode(token);
-        if (decoded) {
-          req.user = {
-            id: decoded.sub || decoded.user_id || decoded.uid || 1,
-            email: decoded.email || 'firebase-user@example.com',
-            role: decoded.email === 'shshohagh4@gmail.com' ? 'SUPER_ADMIN' : 'USER'
-          };
-          return next();
-        }
-      } catch {
-        // Fallback
+      const dbUser = db.prepare(
+        "SELECT id, email, name, role, status, currency, language FROM users WHERE id = ? AND deleted_at IS NULL"
+      ).get(decoded.id) as any;
+
+      if (!dbUser || dbUser.status !== 'APPROVED') {
+        return res.status(401).json({ error: "Session is no longer valid" });
       }
-      req.user = { id: 1, email: 'app-user@example.com', role: 'USER' };
+
+      req.user = dbUser;
       next();
     });
   };
+
+  const aiAuthMiddleware = authenticateToken;
 
   const isAdmin = (req: any, res: any, next: any) => {
     const rolePerms = db.prepare("SELECT permissions FROM role_permissions WHERE role = ?").get(req.user.role) as any;
@@ -190,35 +176,79 @@ async function startServer() {
   // --- API Routes ---
 
   // Auth
+  app.get("/api/auth/bootstrap-status", (_req, res) => {
+    const row = db.prepare("SELECT COUNT(*) as count FROM users WHERE deleted_at IS NULL").get() as { count: number };
+    res.json({ hasUsers: (row?.count || 0) > 0 });
+  });
+
   app.post("/api/auth/register", async (req, res) => {
-    const { email, password, name } = req.body;
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+
+    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      return res.status(400).json({ error: "Please enter a valid email address." });
+    }
+    if (!name) {
+      return res.status(400).json({ error: "Full name is required." });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: "Password must be at least 6 characters." });
+    }
+
     try {
+      const existing = db.prepare("SELECT id FROM users WHERE LOWER(TRIM(email)) = LOWER(?)").get(rawEmail);
+      if (existing) {
+        return res.status(409).json({ error: "An account with this email already exists." });
+      }
+
       const hashedPassword = await bcrypt.hash(password, 10);
       const userCount = (db.prepare("SELECT COUNT(*) as count FROM users WHERE deleted_at IS NULL").get() as any).count;
       const role = userCount === 0 ? 'SUPER_ADMIN' : 'USER';
       const status = role === 'SUPER_ADMIN' ? 'APPROVED' : 'PENDING';
 
       const stmt = db.prepare("INSERT INTO users (email, password, name, role, status) VALUES (?, ?, ?, ?, ?)");
-      stmt.run(email, hashedPassword, name, role, status);
-      res.status(201).json({ message: "User registered. Awaiting admin approval." });
+      stmt.run(rawEmail, hashedPassword, name, role, status);
+      res.status(201).json({
+        message: status === 'APPROVED'
+          ? "Admin account created successfully."
+          : "User registered. Awaiting admin approval.",
+        status
+      });
     } catch (error: any) {
-      res.status(400).json({ error: error.message });
+      res.status(400).json({ error: error.message || "Failed to register account." });
     }
   });
 
   app.post("/api/auth/login", async (req, res) => {
-    const { email, password } = req.body;
-    const user = db.prepare("SELECT * FROM users WHERE email = ? AND deleted_at IS NULL").get(email) as any;
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!user || !(await bcrypt.compare(password, user.password))) {
-      return res.status(401).json({ error: "Invalid credentials" });
+    if (!rawEmail || !password) {
+      return res.status(400).json({ error: "Email and password are required." });
+    }
+
+    const user = db.prepare(
+      "SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(?) AND deleted_at IS NULL"
+    ).get(rawEmail) as any;
+
+    const passwordMatches = user && typeof user.password === 'string' && user.password.length > 0
+      ? await bcrypt.compare(password, user.password)
+      : false;
+
+    if (!user || !passwordMatches) {
+      return res.status(401).json({ error: "Invalid email or password." });
     }
 
     if (user.status !== 'APPROVED') {
       return res.status(403).json({ error: "Account pending approval" });
     }
 
-    const token = jwt.sign({ id: user.id, email: user.email, role: user.role, name: user.name }, JWT_SECRET);
+    const token = jwt.sign(
+      { id: user.id, email: user.email, role: user.role, name: user.name },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
     
     // Get permissions
     const rolePerms = db.prepare("SELECT permissions FROM role_permissions WHERE role = ?").get(user.role) as any;
@@ -232,6 +262,7 @@ async function startServer() {
         id: user.id, 
         email: user.email, 
         role: user.role, 
+        status: user.status,
         name: user.name,
         currency: user.currency,
         language: user.language,
@@ -241,17 +272,16 @@ async function startServer() {
   });
 
   app.post("/api/auth/forgot-password", (req, res) => {
-    const { email } = req.body;
-    const user = db.prepare("SELECT id FROM users WHERE email = ? AND deleted_at IS NULL").get(email);
-    
-    // In a real app, you'd generate a token and send an email here.
-    // For this demo, we'll just simulate success to avoid email enumeration.
-    res.json({ message: "If an account exists with that email, you will receive a reset link shortly." });
+    // Return generic response to prevent email enumeration.
+    res.json({ message: "If an account exists with that email, contact your administrator to reset your password." });
   });
 
   // User Profile
   app.get("/api/user/profile", authenticateToken, (req: any, res) => {
     const user = db.prepare("SELECT id, email, name, role, status, currency, language FROM users WHERE id = ? AND deleted_at IS NULL").get(req.user.id) as any;
+    if (!user) {
+      return res.status(404).json({ error: "User not found" });
+    }
     
     // Get permissions
     const rolePerms = db.prepare("SELECT permissions FROM role_permissions WHERE role = ?").get(user.role) as any;
@@ -261,16 +291,42 @@ async function startServer() {
   });
 
   app.put("/api/user/profile", authenticateToken, async (req: any, res) => {
-    const { name, password, currency, language } = req.body;
+    const { name, password, currentPassword, currency, language } = req.body || {};
     try {
-      if (password) {
+      const existing = db.prepare("SELECT * FROM users WHERE id = ? AND deleted_at IS NULL").get(req.user.id) as any;
+      if (!existing) {
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      const nextName = typeof name === 'string' && name.trim() ? name.trim() : existing.name;
+      const nextCurrency = typeof currency === 'string' && currency.trim() ? currency.trim() : existing.currency;
+      const nextLanguage = typeof language === 'string' && language.trim() ? language.trim() : existing.language;
+
+      if (typeof password === 'string' && password.length > 0) {
+        if (password.length < 6) {
+          return res.status(400).json({ error: "New password must be at least 6 characters." });
+        }
+        if (typeof currentPassword !== 'string' || !(await bcrypt.compare(currentPassword, existing.password))) {
+          return res.status(400).json({ error: "Current password is incorrect." });
+        }
         const hashedPassword = await bcrypt.hash(password, 10);
-        db.prepare("UPDATE users SET name = ?, password = ?, currency = ?, language = ? WHERE id = ? AND deleted_at IS NULL").run(name, hashedPassword, currency, language, req.user.id);
+        db.prepare("UPDATE users SET name = ?, password = ?, currency = ?, language = ? WHERE id = ? AND deleted_at IS NULL").run(nextName, hashedPassword, nextCurrency, nextLanguage, req.user.id);
       } else {
-        db.prepare("UPDATE users SET name = ?, currency = ?, language = ? WHERE id = ? AND deleted_at IS NULL").run(name, currency, language, req.user.id);
+        db.prepare("UPDATE users SET name = ?, currency = ?, language = ? WHERE id = ? AND deleted_at IS NULL").run(nextName, nextCurrency, nextLanguage, req.user.id);
       }
       logActivity(req.user.id, req.user.email, 'UPDATE_PROFILE', 'Updated profile information');
-      res.json({ message: "Profile updated" });
+      res.json({
+        message: "Profile updated",
+        user: {
+          id: existing.id,
+          email: existing.email,
+          name: nextName,
+          role: existing.role,
+          status: existing.status,
+          currency: nextCurrency,
+          language: nextLanguage
+        }
+      });
     } catch (error: any) {
       res.status(400).json({ error: error.message });
     }
@@ -340,6 +396,11 @@ async function startServer() {
     res.json({ message: "User status updated" });
   });
 
+  app.delete("/api/admin/users/:id", authenticateToken, hasPermission('manage_users'), (req, res) => {
+    db.prepare("UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+    res.json({ message: "User deleted" });
+  });
+
   app.get("/api/admin/role-permissions", authenticateToken, isAdmin, (req, res) => {
     const perms = db.prepare("SELECT * FROM role_permissions").all();
     const formatted = perms.map((p: any) => ({
@@ -353,6 +414,41 @@ async function startServer() {
     const { permissions } = req.body;
     db.prepare("UPDATE role_permissions SET permissions = ? WHERE role = ?").run(JSON.stringify(permissions), req.params.role);
     res.json({ message: "Permissions updated" });
+  });
+
+  app.post("/api/admin/role-permissions", authenticateToken, isAdmin, (req, res) => {
+    const { role, permissions } = req.body;
+    try {
+      db.prepare("INSERT INTO role_permissions (role, permissions) VALUES (?, ?)").run(role, JSON.stringify(permissions || []));
+      res.status(201).json({ message: "Role created" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/admin/role-permissions/:role", authenticateToken, isAdmin, (req, res) => {
+    if (['USER', 'ADMIN', 'SUPER_ADMIN'].includes(req.params.role)) {
+      return res.status(400).json({ error: "Cannot delete system roles" });
+    }
+    db.prepare("DELETE FROM role_permissions WHERE role = ?").run(req.params.role);
+    res.json({ message: "Role deleted" });
+  });
+
+  app.put("/api/admin/role-permissions/rename/:oldRole", authenticateToken, isAdmin, (req, res) => {
+    const { newRole } = req.body;
+    if (['USER', 'ADMIN', 'SUPER_ADMIN'].includes(req.params.oldRole)) {
+      return res.status(400).json({ error: "Cannot rename system roles" });
+    }
+    try {
+      const existing = db.prepare("SELECT * FROM role_permissions WHERE role = ?").get(req.params.oldRole) as any;
+      if (!existing) return res.status(404).json({ error: "Role not found" });
+      db.prepare("INSERT INTO role_permissions (role, permissions) VALUES (?, ?)").run(newRole, existing.permissions);
+      db.prepare("UPDATE users SET role = ? WHERE role = ?").run(newRole, req.params.oldRole);
+      db.prepare("DELETE FROM role_permissions WHERE role = ?").run(req.params.oldRole);
+      res.json({ message: "Role renamed" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   // Recurring Transactions
@@ -452,6 +548,28 @@ async function startServer() {
     db.prepare("UPDATE transactions SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND (userId = ? OR ? = 'SUPER_ADMIN' OR ? = 'ADMIN')").run(req.params.id, req.user.id, req.user.role, req.user.role);
     logActivity(req.user.id, req.user.email, 'DELETE_TRANSACTION', `Deleted transaction #${req.params.id}`);
     res.json({ message: "Transaction deleted" });
+  });
+
+  app.post("/api/transactions/bulk-status", authenticateToken, (req: any, res) => {
+    const { ids, status } = req.body;
+    if (!ids || !Array.isArray(ids)) return res.status(400).json({ error: "IDs array is required" });
+    const stmt = db.prepare("UPDATE transactions SET status = ? WHERE id = ? AND (userId = ? OR ? = 'SUPER_ADMIN')");
+    for (const id of ids) {
+      stmt.run(status, id, req.user.id, req.user.role);
+    }
+    logActivity(req.user.id, req.user.email, 'BULK_UPDATE_TRANSACTIONS', `Updated status to ${status} for ${ids.length} transactions`);
+    res.json({ message: "Transactions updated", count: ids.length });
+  });
+
+  app.post("/api/transactions/bulk-delete", authenticateToken, (req: any, res) => {
+    const { ids } = req.body;
+    if (!ids || !Array.isArray(ids)) return res.status(400).json({ error: "IDs array is required" });
+    const stmt = db.prepare("UPDATE transactions SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND (userId = ? OR ? = 'SUPER_ADMIN' OR ? = 'ADMIN')");
+    for (const id of ids) {
+      stmt.run(id, req.user.id, req.user.role, req.user.role);
+    }
+    logActivity(req.user.id, req.user.email, 'BULK_DELETE_TRANSACTIONS', `Deleted ${ids.length} transactions`);
+    res.json({ message: "Transactions deleted", count: ids.length });
   });
 
   // Budgets
@@ -765,6 +883,136 @@ Return a JSON array of classifications for each itemKey.`;
     });
 
     return res.json({ suggestions, aiPowered: false });
+  });
+
+  // --- Gemini AI Receipt Parsing Endpoint ---
+  app.post("/api/ai/parse-receipt", aiAuthMiddleware, async (req: any, res) => {
+    const { imageBase64, mimeType = "image/jpeg", categories = [] } = req.body;
+
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
+      return res.status(400).json({ error: "Receipt image data (imageBase64) is required." });
+    }
+
+    // Clean base64 string and extract MIME type if provided as data URL
+    let cleanBase64 = imageBase64;
+    let detectedMime = mimeType;
+    if (imageBase64.includes(';base64,')) {
+      const parts = imageBase64.split(';base64,');
+      cleanBase64 = parts[1];
+      const match = parts[0].match(/data:(.*?)$/);
+      if (match && match[1]) {
+        detectedMime = match[1];
+      }
+    }
+
+    const ai = getGenAI();
+    if (ai) {
+      try {
+        const categoryNames = Array.isArray(categories)
+          ? categories.map((c: any) => typeof c === 'string' ? c : c.name).filter(Boolean)
+          : [];
+
+        const prompt = `You are an expert receipt OCR analyzer. Thoroughly examine the receipt in this image and accurately extract:
+1. "merchant": The official business, store, cafe, restaurant, supermarket, or vendor name printed on the receipt.
+2. "date": The purchase or transaction date formatted strictly as YYYY-MM-DD. If year is written as two digits (e.g. '25 or '26), interpret it correctly in the 2020s. If the date is missing, illegible, or not found on the receipt, use today's date "${new Date().toISOString().split('T')[0]}".
+3. "totalAmount": The final grand total paid (positive numeric float only, e.g. 35.50). Do not include currency symbols or commas.
+4. "currency": The currency code if identifiable (e.g. "USD", "BDT", "EUR", "GBP", "CAD"). Default to "USD" if dollar sign or unstated.
+5. "description": A clear, concise transaction description summarizing the purchase (e.g. "Target - Household cleaning & groceries" or "Starbucks Coffee & Pastry").
+6. "suggestedCategory": The most accurate expense category name. Prioritize matching one of these existing categories if applicable: ${JSON.stringify(categoryNames)}, or provide a clear standard category like "Food & Dining", "Groceries", "Fuel & Vehicle", "Transportation", "Shopping", "Office Supplies", "Health & Medical", "Utilities", or "Entertainment".
+7. "confidence": "HIGH", "MEDIUM", or "LOW" based on text clarity on the receipt.
+8. "items": An array of purchased line items with "name" and "price" if visible.
+9. "taxAmount": The sales tax or VAT amount if itemized, otherwise null.
+
+Return valid JSON adhering to the specified response schema.`;
+
+        const response = await ai.models.generateContent({
+          model: "gemini-3.8-flash",
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: detectedMime,
+                  data: cleanBase64
+                }
+              },
+              {
+                text: prompt
+              }
+            ]
+          },
+          config: {
+            systemInstruction: "You are an intelligent financial assistant specialized in receipt OCR parsing and structured expense data extraction. Extract merchant, date, total amount, and details accurately into valid JSON.",
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                merchant: {
+                  type: Type.STRING,
+                  description: "Name of the merchant, vendor, or store"
+                },
+                date: {
+                  type: Type.STRING,
+                  description: "Transaction date in YYYY-MM-DD format"
+                },
+                totalAmount: {
+                  type: Type.NUMBER,
+                  description: "Grand total amount paid as a positive number"
+                },
+                currency: {
+                  type: Type.STRING,
+                  description: "Currency code (USD, BDT, EUR, GBP, etc.)"
+                },
+                description: {
+                  type: Type.STRING,
+                  description: "Summary description for the transaction entry"
+                },
+                suggestedCategory: {
+                  type: Type.STRING,
+                  description: "Best fitting category name"
+                },
+                confidence: {
+                  type: Type.STRING,
+                  description: "HIGH, MEDIUM, or LOW"
+                },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      price: { type: Type.NUMBER }
+                    }
+                  }
+                },
+                taxAmount: {
+                  type: Type.NUMBER,
+                  description: "Sales tax or VAT if itemized"
+                }
+              },
+              required: ["merchant", "date", "totalAmount", "description"]
+            }
+          }
+        });
+
+        const parsedResult = JSON.parse(response.text?.trim() || '{}');
+        return res.json({
+          success: true,
+          aiPowered: true,
+          data: parsedResult
+        });
+      } catch (err: any) {
+        console.error("Gemini receipt parsing error:", err);
+        return res.status(500).json({
+          error: "Failed to parse receipt with Gemini AI: " + (err.message || "Unknown error"),
+          details: err.message
+        });
+      }
+    } else {
+      // Fallback response when GEMINI_API_KEY is not configured
+      return res.status(503).json({
+        error: "Gemini AI is currently unavailable (API key not configured on server)."
+      });
+    }
   });
 
   // Heuristic fallback for comprehensive spending insights & budget optimization
@@ -1211,6 +1459,409 @@ Provide:
       res.json({ message: "Repayment deleted" });
     } catch (error: any) {
       res.status(400).json({ error: error.message });
+    }
+  });
+
+  // --- Borrowers ---
+  app.get("/api/borrowers", authenticateToken, (req: any, res) => {
+    try {
+      const rows = db.prepare("SELECT * FROM borrowers WHERE deleted_at IS NULL ORDER BY fullName ASC").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/borrowers", authenticateToken, (req: any, res) => {
+    const { fullName, mobileNumber, whatsAppNumber, email, address, companyName, notes, status } = req.body;
+    try {
+      const stmt = db.prepare("INSERT INTO borrowers (ownerId, fullName, mobileNumber, whatsAppNumber, email, address, companyName, notes, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const result = stmt.run(String(req.user.id), fullName, mobileNumber || null, whatsAppNumber || null, email || null, address || null, companyName || null, notes || null, status || 'Active');
+      res.status(201).json({ id: result.lastInsertRowid });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/borrowers/:id", authenticateToken, (req: any, res) => {
+    const { fullName, mobileNumber, whatsAppNumber, email, address, companyName, notes, status } = req.body;
+    try {
+      db.prepare("UPDATE borrowers SET fullName = ?, mobileNumber = ?, whatsAppNumber = ?, email = ?, address = ?, companyName = ?, notes = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(fullName, mobileNumber || null, whatsAppNumber || null, email || null, address || null, companyName || null, notes || null, status || 'Active', req.params.id);
+      res.json({ message: "Borrower updated" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/borrowers/:id", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE borrowers SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+      res.json({ message: "Borrower deleted" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Clients ---
+  app.get("/api/clients", authenticateToken, (req: any, res) => {
+    try {
+      const rows = db.prepare("SELECT * FROM clients WHERE deleted_at IS NULL ORDER BY name ASC").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/clients", authenticateToken, (req: any, res) => {
+    const { name, companyName, mobileNumber, whatsAppNumber, email, address, notes, balance, status, partyType } = req.body;
+    try {
+      const stmt = db.prepare("INSERT INTO clients (userId, name, companyName, mobileNumber, whatsAppNumber, email, address, notes, balance, status, partyType) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const result = stmt.run(String(req.user.id), name, companyName || null, mobileNumber || null, whatsAppNumber || null, email || null, address || null, notes || null, balance || 0, status || 'Active', partyType || 'Client');
+      res.status(201).json({ id: result.lastInsertRowid });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/clients/:id", authenticateToken, (req: any, res) => {
+    const { name, companyName, mobileNumber, whatsAppNumber, email, address, notes, balance, status, partyType } = req.body;
+    try {
+      db.prepare("UPDATE clients SET name = ?, companyName = ?, mobileNumber = ?, whatsAppNumber = ?, email = ?, address = ?, notes = ?, balance = ?, status = ?, partyType = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(name, companyName || null, mobileNumber || null, whatsAppNumber || null, email || null, address || null, notes || null, balance || 0, status || 'Active', partyType || 'Client', req.params.id);
+      res.json({ message: "Client updated" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/clients/:id", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE clients SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+      res.json({ message: "Client deleted" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Client Ledgers ---
+  app.get("/api/client-ledgers", authenticateToken, (req: any, res) => {
+    try {
+      const clientId = req.query.clientId;
+      const rows = clientId
+        ? db.prepare("SELECT * FROM client_ledgers WHERE clientId = ? AND deleted_at IS NULL ORDER BY date DESC").all(clientId)
+        : db.prepare("SELECT * FROM client_ledgers WHERE deleted_at IS NULL ORDER BY date DESC").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/client-ledgers", authenticateToken, (req: any, res) => {
+    const { clientId, clientName, date, type, description, debit, credit, runningBalance } = req.body;
+    try {
+      const stmt = db.prepare("INSERT INTO client_ledgers (userId, clientId, clientName, date, type, description, debit, credit, runningBalance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const result = stmt.run(String(req.user.id), String(clientId), clientName || null, date, type, description || null, debit || 0, credit || 0, runningBalance || 0);
+      res.status(201).json({ id: result.lastInsertRowid });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/client-ledgers/:id", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE client_ledgers SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+      res.json({ message: "Ledger entry deleted" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Projects ---
+  app.get("/api/projects", authenticateToken, (req: any, res) => {
+    try {
+      const rows = db.prepare("SELECT * FROM projects WHERE deleted_at IS NULL ORDER BY deliveryDate ASC").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/projects", authenticateToken, (req: any, res) => {
+    const { clientId, clientName, projectName, totalAmount, advanceAmount, dueAmount, deliveryDate, status, notes, projectType, description, startDate } = req.body;
+    try {
+      const stmt = db.prepare("INSERT INTO projects (userId, clientId, clientName, projectName, totalAmount, advanceAmount, dueAmount, deliveryDate, status, notes, projectType, description, startDate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const result = stmt.run(String(req.user.id), String(clientId), clientName || null, projectName, totalAmount || 0, advanceAmount || 0, dueAmount || 0, deliveryDate || null, status || 'Pending', notes || null, projectType || null, description || null, startDate || null);
+      res.status(201).json({ id: result.lastInsertRowid });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/projects/:id", authenticateToken, (req: any, res) => {
+    const { clientId, clientName, projectName, totalAmount, advanceAmount, dueAmount, deliveryDate, status, notes, projectType, description, startDate } = req.body;
+    try {
+      db.prepare("UPDATE projects SET clientId = ?, clientName = ?, projectName = ?, totalAmount = ?, advanceAmount = ?, dueAmount = ?, deliveryDate = ?, status = ?, notes = ?, projectType = ?, description = ?, startDate = ? WHERE id = ?").run(String(clientId), clientName || null, projectName, totalAmount || 0, advanceAmount || 0, dueAmount || 0, deliveryDate || null, status || 'Pending', notes || null, projectType || null, description || null, startDate || null, req.params.id);
+      res.json({ message: "Project updated" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/projects/:id", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+      res.json({ message: "Project deleted" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Subscriptions ---
+  app.get("/api/subscriptions", authenticateToken, (req: any, res) => {
+    try {
+      const rows = db.prepare("SELECT * FROM subscriptions WHERE deleted_at IS NULL ORDER BY nextBillingDate ASC").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/subscriptions", authenticateToken, (req: any, res) => {
+    const { clientId, clientName, serviceName, planName, billingCycle, amount, startDate, nextBillingDate, status, notes } = req.body;
+    try {
+      const stmt = db.prepare("INSERT INTO subscriptions (userId, clientId, clientName, serviceName, planName, billingCycle, amount, startDate, nextBillingDate, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const result = stmt.run(String(req.user.id), String(clientId), clientName || null, serviceName, planName || null, billingCycle || 'Monthly', amount || 0, startDate || null, nextBillingDate || null, status || 'Active', notes || null);
+      res.status(201).json({ id: result.lastInsertRowid });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/subscriptions/:id", authenticateToken, (req: any, res) => {
+    const { clientId, clientName, serviceName, planName, billingCycle, amount, startDate, nextBillingDate, status, notes } = req.body;
+    try {
+      db.prepare("UPDATE subscriptions SET clientId = ?, clientName = ?, serviceName = ?, planName = ?, billingCycle = ?, amount = ?, startDate = ?, nextBillingDate = ?, status = ?, notes = ? WHERE id = ?").run(String(clientId), clientName || null, serviceName, planName || null, billingCycle || 'Monthly', amount || 0, startDate || null, nextBillingDate || null, status || 'Active', notes || null, req.params.id);
+      res.json({ message: "Subscription updated" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/subscriptions/:id", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE subscriptions SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+      res.json({ message: "Subscription deleted" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Products ---
+  app.get("/api/products", authenticateToken, (req: any, res) => {
+    try {
+      const rows = db.prepare("SELECT * FROM products WHERE deleted_at IS NULL ORDER BY name ASC").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/products", authenticateToken, (req: any, res) => {
+    const { name, code, category, description, monthlyPrice, yearlyPrice, price, stock, unit, status } = req.body;
+    try {
+      const stmt = db.prepare("INSERT INTO products (ownerId, name, code, category, description, monthlyPrice, yearlyPrice, price, stock, unit, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const result = stmt.run(String(req.user.id), name, code || null, category || null, description || null, monthlyPrice || 0, yearlyPrice || 0, price || 0, stock || 0, unit || null, status || 'Active');
+      res.status(201).json({ id: result.lastInsertRowid });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/products/:id", authenticateToken, (req: any, res) => {
+    const { name, code, category, description, monthlyPrice, yearlyPrice, price, stock, unit, status } = req.body;
+    try {
+      db.prepare("UPDATE products SET name = ?, code = ?, category = ?, description = ?, monthlyPrice = ?, yearlyPrice = ?, price = ?, stock = ?, unit = ?, status = ? WHERE id = ?").run(name, code || null, category || null, description || null, monthlyPrice || 0, yearlyPrice || 0, price || 0, stock || 0, unit || null, status || 'Active', req.params.id);
+      res.json({ message: "Product updated" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/products/:id", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE products SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+      res.json({ message: "Product deleted" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Receivables ---
+  app.get("/api/receivables", authenticateToken, (req: any, res) => {
+    try {
+      const rows = db.prepare("SELECT * FROM receivables WHERE deleted_at IS NULL ORDER BY dueDate ASC").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/receivables", authenticateToken, (req: any, res) => {
+    const { clientName, mobileNumber, totalAmount, paidAmount, dueAmount, invoiceNumber, issueDate, dueDate, status, notes } = req.body;
+    try {
+      const stmt = db.prepare("INSERT INTO receivables (userId, clientName, mobileNumber, totalAmount, paidAmount, dueAmount, invoiceNumber, issueDate, dueDate, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const result = stmt.run(String(req.user.id), clientName, mobileNumber || null, totalAmount || 0, paidAmount || 0, dueAmount || 0, invoiceNumber || null, issueDate || null, dueDate || null, status || 'Unpaid', notes || null);
+      res.status(201).json({ id: result.lastInsertRowid });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/receivables/:id", authenticateToken, (req: any, res) => {
+    const { clientName, mobileNumber, totalAmount, paidAmount, dueAmount, invoiceNumber, issueDate, dueDate, status, notes } = req.body;
+    try {
+      db.prepare("UPDATE receivables SET clientName = ?, mobileNumber = ?, totalAmount = ?, paidAmount = ?, dueAmount = ?, invoiceNumber = ?, issueDate = ?, dueDate = ?, status = ?, notes = ? WHERE id = ?").run(clientName, mobileNumber || null, totalAmount || 0, paidAmount || 0, dueAmount || 0, invoiceNumber || null, issueDate || null, dueDate || null, status || 'Unpaid', notes || null, req.params.id);
+      res.json({ message: "Receivable updated" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/receivables/:id", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE receivables SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+      res.json({ message: "Receivable deleted" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Payment Collections ---
+  app.get("/api/payments", authenticateToken, (req: any, res) => {
+    try {
+      const rows = db.prepare("SELECT * FROM payment_collections WHERE deleted_at IS NULL ORDER BY paymentDate DESC").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/payments", authenticateToken, (req: any, res) => {
+    const { clientName, mobileNumber, amount, paymentMethod, referenceNumber, paymentDate, notes } = req.body;
+    try {
+      const stmt = db.prepare("INSERT INTO payment_collections (userId, clientName, mobileNumber, amount, paymentMethod, referenceNumber, paymentDate, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+      const result = stmt.run(String(req.user.id), clientName, mobileNumber || null, amount || 0, paymentMethod || null, referenceNumber || null, paymentDate || null, notes || null);
+      res.status(201).json({ id: result.lastInsertRowid });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/payments/:id", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE payment_collections SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+      res.json({ message: "Payment deleted" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Quotations & Quotation Items ---
+  app.get("/api/quotations", authenticateToken, (req: any, res) => {
+    try {
+      const rows = db.prepare("SELECT * FROM quotations WHERE deleted_at IS NULL ORDER BY date DESC").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/quotations", authenticateToken, (req: any, res) => {
+    const { quotationNumber, clientName, clientEmail, clientMobile, clientAddress, date, validUntil, subtotal, discount, tax, totalAmount, status, notes, terms, items } = req.body;
+    try {
+      const stmt = db.prepare("INSERT INTO quotations (userId, quotationNumber, clientName, clientEmail, clientMobile, clientAddress, date, validUntil, subtotal, discount, tax, totalAmount, status, notes, terms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const result = stmt.run(String(req.user.id), quotationNumber, clientName, clientEmail || null, clientMobile || null, clientAddress || null, date, validUntil || null, subtotal || 0, discount || 0, tax || 0, totalAmount || 0, status || 'Draft', notes || null, terms || null);
+      const qId = result.lastInsertRowid;
+
+      if (items && Array.isArray(items)) {
+        const itemStmt = db.prepare("INSERT INTO quotation_items (quotationId, userId, description, quantity, unitPrice, total) VALUES (?, ?, ?, ?, ?, ?)");
+        for (const it of items) {
+          itemStmt.run(qId, String(req.user.id), it.description || '', it.quantity || 1, it.unitPrice || 0, it.total || 0);
+        }
+      }
+
+      res.status(201).json({ id: qId });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put("/api/quotations/:id", authenticateToken, (req: any, res) => {
+    const { quotationNumber, clientName, clientEmail, clientMobile, clientAddress, date, validUntil, subtotal, discount, tax, totalAmount, status, notes, terms, items } = req.body;
+    try {
+      db.prepare("UPDATE quotations SET quotationNumber = ?, clientName = ?, clientEmail = ?, clientMobile = ?, clientAddress = ?, date = ?, validUntil = ?, subtotal = ?, discount = ?, tax = ?, totalAmount = ?, status = ?, notes = ?, terms = ? WHERE id = ?").run(quotationNumber, clientName, clientEmail || null, clientMobile || null, clientAddress || null, date, validUntil || null, subtotal || 0, discount || 0, tax || 0, totalAmount || 0, status || 'Draft', notes || null, terms || null, req.params.id);
+
+      if (items && Array.isArray(items)) {
+        db.prepare("DELETE FROM quotation_items WHERE quotationId = ?").run(req.params.id);
+        const itemStmt = db.prepare("INSERT INTO quotation_items (quotationId, userId, description, quantity, unitPrice, total) VALUES (?, ?, ?, ?, ?, ?)");
+        for (const it of items) {
+          itemStmt.run(req.params.id, String(req.user.id), it.description || '', it.quantity || 1, it.unitPrice || 0, it.total || 0);
+        }
+      }
+
+      res.json({ message: "Quotation updated" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete("/api/quotations/:id", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE quotations SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+      db.prepare("DELETE FROM quotation_items WHERE quotationId = ?").run(req.params.id);
+      res.json({ message: "Quotation deleted" });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.get("/api/quotation-items", authenticateToken, (req: any, res) => {
+    try {
+      const qId = req.query.quotationId;
+      const rows = qId 
+        ? db.prepare("SELECT * FROM quotation_items WHERE quotationId = ?").all(qId)
+        : db.prepare("SELECT * FROM quotation_items").all();
+      res.json(rows);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // --- Demo Data Management ---
+  app.post("/api/demo/load", authenticateToken, (req: any, res) => {
+    try {
+      const userId = req.user.id;
+      const categories = db.prepare("SELECT id, name, type FROM categories WHERE deleted_at IS NULL").all() as any[];
+      const foodCat = categories.find(c => c.name === 'Food') || categories[0];
+      const salaryCat = categories.find(c => c.name === 'Salary') || categories[0];
+      const transportCat = categories.find(c => c.name === 'Transport') || categories[0];
+
+      const insertTx = db.prepare("INSERT INTO transactions (userId, type, amount, categoryId, date, description, status) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE')");
+      insertTx.run(userId, 'INCOME', 5000, salaryCat?.id || 1, new Date().toISOString().split('T')[0], 'Monthly Salary');
+      insertTx.run(userId, 'EXPENSE', 85.50, foodCat?.id || 2, new Date().toISOString().split('T')[0], 'Grocery Shopping');
+      insertTx.run(userId, 'EXPENSE', 35.00, transportCat?.id || 3, new Date().toISOString().split('T')[0], 'Fuel Refill');
+
+      res.json({ message: "Demo data loaded into SQLite" });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/demo/clear", authenticateToken, (req: any, res) => {
+    try {
+      db.prepare("UPDATE transactions SET deleted_at = CURRENT_TIMESTAMP WHERE userId = ?").run(req.user.id);
+      res.json({ message: "Demo data cleared from SQLite" });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
     }
   });
 

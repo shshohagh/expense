@@ -118,6 +118,172 @@ db.exec(`
     FOREIGN KEY (userId) REFERENCES users(id),
     FOREIGN KEY (loanId) REFERENCES loans(id)
   );
+
+  CREATE TABLE IF NOT EXISTS borrowers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ownerId TEXT NOT NULL,
+    fullName TEXT NOT NULL,
+    mobileNumber TEXT,
+    whatsAppNumber TEXT,
+    email TEXT,
+    address TEXT,
+    companyName TEXT,
+    notes TEXT,
+    status TEXT DEFAULT 'Active',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME
+  );
+
+  CREATE TABLE IF NOT EXISTS clients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId TEXT NOT NULL,
+    name TEXT NOT NULL,
+    companyName TEXT,
+    mobileNumber TEXT,
+    whatsAppNumber TEXT,
+    email TEXT,
+    address TEXT,
+    notes TEXT,
+    balance REAL DEFAULT 0,
+    status TEXT DEFAULT 'Active',
+    partyType TEXT DEFAULT 'Client',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME
+  );
+
+  CREATE TABLE IF NOT EXISTS client_ledgers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId TEXT NOT NULL,
+    clientId TEXT NOT NULL,
+    clientName TEXT,
+    date TEXT NOT NULL,
+    type TEXT NOT NULL,
+    description TEXT,
+    debit REAL DEFAULT 0,
+    credit REAL DEFAULT 0,
+    runningBalance REAL DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME
+  );
+
+  CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId TEXT NOT NULL,
+    clientId TEXT NOT NULL,
+    clientName TEXT,
+    projectName TEXT NOT NULL,
+    totalAmount REAL DEFAULT 0,
+    advanceAmount REAL DEFAULT 0,
+    dueAmount REAL DEFAULT 0,
+    deliveryDate TEXT,
+    status TEXT DEFAULT 'Pending',
+    notes TEXT,
+    projectType TEXT,
+    description TEXT,
+    startDate TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME
+  );
+
+  CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId TEXT NOT NULL,
+    clientId TEXT NOT NULL,
+    clientName TEXT,
+    serviceName TEXT NOT NULL,
+    planName TEXT,
+    billingCycle TEXT DEFAULT 'Monthly',
+    amount REAL DEFAULT 0,
+    startDate TEXT,
+    nextBillingDate TEXT,
+    status TEXT DEFAULT 'Active',
+    notes TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME
+  );
+
+  CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ownerId TEXT NOT NULL,
+    name TEXT NOT NULL,
+    code TEXT,
+    category TEXT,
+    description TEXT,
+    monthlyPrice REAL DEFAULT 0,
+    yearlyPrice REAL DEFAULT 0,
+    price REAL DEFAULT 0,
+    stock INTEGER DEFAULT 0,
+    unit TEXT,
+    status TEXT DEFAULT 'Active',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME
+  );
+
+  CREATE TABLE IF NOT EXISTS receivables (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId TEXT NOT NULL,
+    clientName TEXT NOT NULL,
+    mobileNumber TEXT,
+    totalAmount REAL DEFAULT 0,
+    paidAmount REAL DEFAULT 0,
+    dueAmount REAL DEFAULT 0,
+    invoiceNumber TEXT,
+    issueDate TEXT,
+    dueDate TEXT,
+    status TEXT DEFAULT 'Unpaid',
+    notes TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME
+  );
+
+  CREATE TABLE IF NOT EXISTS payment_collections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId TEXT NOT NULL,
+    clientName TEXT NOT NULL,
+    mobileNumber TEXT,
+    amount REAL DEFAULT 0,
+    paymentMethod TEXT,
+    referenceNumber TEXT,
+    paymentDate TEXT,
+    notes TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME
+  );
+
+  CREATE TABLE IF NOT EXISTS quotations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId TEXT NOT NULL,
+    quotationNumber TEXT NOT NULL,
+    clientName TEXT NOT NULL,
+    clientEmail TEXT,
+    clientMobile TEXT,
+    clientAddress TEXT,
+    date TEXT NOT NULL,
+    validUntil TEXT,
+    subtotal REAL DEFAULT 0,
+    discount REAL DEFAULT 0,
+    tax REAL DEFAULT 0,
+    totalAmount REAL DEFAULT 0,
+    status TEXT DEFAULT 'Draft',
+    notes TEXT,
+    terms TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    deleted_at DATETIME
+  );
+
+  CREATE TABLE IF NOT EXISTS quotation_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    quotationId INTEGER NOT NULL,
+    userId TEXT NOT NULL,
+    description TEXT NOT NULL,
+    quantity REAL DEFAULT 1,
+    unitPrice REAL DEFAULT 0,
+    total REAL DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (quotationId) REFERENCES quotations(id)
+  );
 `);
 
 // Migrations: Add userEmail to user_activity if it doesn't exist
@@ -222,20 +388,20 @@ if (categoryCount.count === 0) {
   defaultCategories.forEach(([name, type]) => insertCategory.run(name, type));
 }
 
-// Seed Super Admin
+// Seed Super Admin only from environment variable on fresh databases; preserve existing user credentials
 const adminEmail = 'shshohagh4@gmail.com';
-const adminPassword = 'Sohag66996853@#$';
+const adminPassword = process.env.INITIAL_ADMIN_PASSWORD;
 const adminName = 'Super Admin';
 
-const admin = db.prepare("SELECT * FROM users WHERE email = ?").get(adminEmail);
-if (!admin) {
+const admin = db.prepare("SELECT id FROM users WHERE LOWER(TRIM(email)) = LOWER(?)").get(adminEmail);
+if (!admin && adminPassword && adminPassword.length >= 6) {
   const hashedPassword = bcrypt.hashSync(adminPassword, 10);
   db.prepare("INSERT INTO users (email, password, name, role, status) VALUES (?, ?, ?, ?, ?)")
     .run(adminEmail, hashedPassword, adminName, 'SUPER_ADMIN', 'APPROVED');
   console.log('Super Admin seeded successfully.');
-} else {
-  // Ensure the existing user has the correct role and status if they are the requested admin
-  db.prepare("UPDATE users SET role = 'SUPER_ADMIN', status = 'APPROVED' WHERE email = ?")
+} else if (admin) {
+  // Ensure the existing user retains SUPER_ADMIN role and APPROVED status without touching password hash
+  db.prepare("UPDATE users SET role = 'SUPER_ADMIN', status = 'APPROVED' WHERE LOWER(TRIM(email)) = LOWER(?)")
     .run(adminEmail);
 }
 

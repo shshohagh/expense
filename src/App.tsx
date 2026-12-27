@@ -51,6 +51,7 @@ export default function App() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [currentView, setCurrentView] = useState<View>('dashboard');
   const [shouldOpenNewTransaction, setShouldOpenNewTransaction] = useState(false);
+  const [shouldOpenReceiptScanner, setShouldOpenReceiptScanner] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [targetTransactionId, setTargetTransactionId] = useState<string | null>(null);
   const [openMenus, setOpenMenus] = useState<Set<string>>(new Set());
@@ -608,6 +609,8 @@ export default function App() {
                   onOpenNewTransactionComplete={() => setShouldOpenNewTransaction(false)} 
                   targetTransactionId={targetTransactionId}
                   onClearTargetTransactionId={() => setTargetTransactionId(null)}
+                  shouldOpenReceiptScanner={shouldOpenReceiptScanner}
+                  onOpenReceiptScannerComplete={() => setShouldOpenReceiptScanner(false)}
                 />
               )}
               {currentView === 'recurring' && <RecurringTransactions />}
@@ -639,6 +642,10 @@ export default function App() {
         onNewTransaction={() => {
           setCurrentView('transactions');
           setShouldOpenNewTransaction(true);
+        }}
+        onScanReceipt={() => {
+          setCurrentView('transactions');
+          setShouldOpenReceiptScanner(true);
         }}
         onToggleTheme={toggleTheme}
         onShowBalance={handleTopWalletClick}

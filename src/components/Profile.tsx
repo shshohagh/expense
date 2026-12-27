@@ -3,8 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { motion } from 'motion/react';
 import { User, Lock, Save, CheckCircle, Eye, EyeOff, Globe, Coins, Download, Database, Upload, AlertTriangle, X } from 'lucide-react';
 import { currencies, languages } from '../utils/i18n';
-import { updatePassword, EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
-import { auth } from '../firebase';
+import { getAuthToken } from '../services/authToken';
 
 export default function Profile() {
   const { user, updateUser } = useAuth();
@@ -26,12 +25,55 @@ export default function Profile() {
   });
 
   const handleExport = async () => {
-    alert('Exporting data from Firebase is currently being implemented.');
+    try {
+      setExporting(true);
+      const token = getAuthToken();
+      const res = await fetch('/api/user/export-json', {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      });
+      if (!res.ok) throw new Error('Failed to export SQLite database data');
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `expense_data_export_${new Date().toISOString().split('T')[0]}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      setMessage('SQLite data export downloaded successfully!');
+    } catch (e: any) {
+      alert(e.message || 'Export failed');
+    } finally {
+      setExporting(false);
+    }
   };
 
   const handleRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    alert('Restoring data to Firebase is currently being implemented.');
-    e.target.value = '';
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setRestoring(true);
+      const text = await file.text();
+      const json = JSON.parse(text);
+      const token = getAuthToken();
+      const res = await fetch('/api/user/restore-json', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(json)
+      });
+      if (!res.ok) throw new Error('Failed to restore data into SQLite');
+      setMessage('Data restored successfully into SQLite database! Refreshing...');
+      setTimeout(() => window.location.reload(), 1500);
+    } catch (err: any) {
+      alert(err.message || 'Restore failed');
+    } finally {
+      setRestoring(false);
+      e.target.value = '';
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -45,28 +87,26 @@ export default function Profile() {
     setMessage('');
 
     try {
-      // Update Firestore profile
-      await updateUser({
+      const updatePayload: any = {
         name: formData.name,
         currency: formData.currency,
         language: formData.language,
         phoneNumber: formData.phoneNumber,
-      });
+      };
 
-      // Update Password if provided
-      if (formData.password && auth.currentUser) {
+      if (formData.password) {
         if (!currentPassword) {
           alert('Please enter your current password to change it.');
           setLoading(false);
           return;
         }
-
-        const credential = EmailAuthProvider.credential(auth.currentUser.email!, currentPassword);
-        await reauthenticateWithCredential(auth.currentUser, credential);
-        await updatePassword(auth.currentUser, formData.password);
+        updatePayload.password = formData.password;
+        updatePayload.currentPassword = currentPassword;
       }
 
-      setMessage('Profile updated successfully!');
+      await updateUser(updatePayload);
+
+      setMessage('Profile updated successfully in SQLite database!');
       setFormData(prev => ({ ...prev, password: '', confirmPassword: '' }));
       setCurrentPassword('');
     } catch (error: any) {

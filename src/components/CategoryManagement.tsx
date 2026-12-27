@@ -190,19 +190,7 @@ export default function CategoryManagement() {
         categoryName: catName
       });
 
-      // 3. Also notify backend API (optional for SQLite server mode)
-      try {
-        await fetch(`/api/categories/${catIdStr}?reassign=${shouldReassign ? 'true' : 'false'}`, {
-          method: 'DELETE',
-          headers: {
-            'Authorization': `Bearer ${localStorage.getItem('token') || ''}`
-          }
-        });
-      } catch (apiErr) {
-        // Backend SQLite call is optional if running primarily in Firestore mode
-      }
-
-      // 4. Log audit activity
+      // 3. Log audit activity
       if (user?.id) {
         try {
           const logDetails = shouldReassign

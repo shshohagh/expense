@@ -25,7 +25,8 @@ import {
   ArrowDownRight,
   CheckCircle2,
   SlidersHorizontal,
-  CornerDownLeft
+  CornerDownLeft,
+  Camera
 } from 'lucide-react';
 import { Transaction } from '../types';
 import { formatCurrency, t } from '../utils/i18n';
@@ -52,6 +53,7 @@ export interface CommandPaletteProps {
   onNavigate: (view: AppView) => void;
   onSelectTransaction: (transaction: Transaction) => void;
   onNewTransaction: () => void;
+  onScanReceipt?: () => void;
   onToggleTheme: () => void;
   onShowBalance: () => void;
   theme: 'light' | 'dark';
@@ -83,6 +85,7 @@ export default function CommandPalette({
   onNavigate,
   onSelectTransaction,
   onNewTransaction,
+  onScanReceipt,
   onToggleTheme,
   onShowBalance,
   theme,
@@ -233,6 +236,23 @@ export default function CommandPalette({
       action: () => {
         onClose();
         onNewTransaction();
+      }
+    },
+    {
+      id: 'action-scan-receipt',
+      title: 'Scan Receipt with Camera',
+      subtitle: 'Snap a receipt photo to parse merchant, date & total with Gemini AI',
+      category: 'Quick Actions',
+      icon: Camera,
+      iconColor: 'text-emerald-600 dark:text-emerald-400',
+      badge: 'Gemini AI',
+      badgeColor: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+      keywords: ['camera', 'scan', 'receipt', 'photo', 'gemini', 'ai', 'invoice', 'ocr', 'capture', 'picture'],
+      action: () => {
+        onClose();
+        if (onScanReceipt) {
+          onScanReceipt();
+        }
       }
     },
     {

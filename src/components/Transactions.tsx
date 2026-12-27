@@ -3,12 +3,14 @@ import { useAuth } from '../contexts/AuthContext';
 import { Transaction, Category } from '../types';
 import { formatDate } from '../lib/utils';
 import { formatCurrency } from '../utils/i18n';
-import { Plus, Trash2, Edit2, Download, Filter, Copy, Upload, Search, X, Check, FileSpreadsheet, Sparkles } from 'lucide-react';
+import { Plus, Trash2, Edit2, Download, Filter, Copy, Upload, Search, X, Check, FileSpreadsheet, Sparkles, Camera } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import BankStatementImporter from './BankStatementImporter';
 import { motion, AnimatePresence } from 'motion/react';
 import DeleteConfirmationModal from './DeleteConfirmationModal';
 import AiCategorySuggestionBadge from './AiCategorySuggestionBadge';
+import ReceiptScannerModal from './ReceiptScannerModal';
+import { ParsedReceiptData } from '../services/aiReceiptService';
 import ExportToast, { ToastData } from './ExportToast';
 import { 
   subscribeToTransactions, 
@@ -24,18 +26,31 @@ export default function Transactions({
   shouldOpenNewTransaction, 
   onOpenNewTransactionComplete,
   targetTransactionId,
-  onClearTargetTransactionId
+  onClearTargetTransactionId,
+  shouldOpenReceiptScanner,
+  onOpenReceiptScannerComplete
 }: { 
   shouldOpenNewTransaction?: boolean;
   onOpenNewTransactionComplete?: () => void;
   targetTransactionId?: string | null;
   onClearTargetTransactionId?: () => void;
+  shouldOpenReceiptScanner?: boolean;
+  onOpenReceiptScannerComplete?: () => void;
 }) {
   const { user } = useAuth();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
+  const [showReceiptScanner, setShowReceiptScanner] = useState(false);
+  const [scannedReceiptInfo, setScannedReceiptInfo] = useState<{
+    merchant: string;
+    amount: number;
+    date?: string;
+    suggestedCategory?: string;
+    itemsCount?: number;
+    previewUrl?: string;
+  } | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -66,6 +81,61 @@ export default function Transactions({
       }
     }
   }, [shouldOpenNewTransaction, onOpenNewTransactionComplete]);
+
+  // Handle external trigger to open receipt scanner
+  useEffect(() => {
+    if (shouldOpenReceiptScanner) {
+      setShowReceiptScanner(true);
+      if (onOpenReceiptScannerComplete) {
+        onOpenReceiptScannerComplete();
+      }
+    }
+  }, [shouldOpenReceiptScanner, onOpenReceiptScannerComplete]);
+
+  // Handle when receipt is successfully parsed by Gemini AI
+  const handleReceiptParsed = (data: ParsedReceiptData, receiptImageBase64?: string) => {
+    // Attempt to match suggested category against existing user categories
+    let matchedCatId = '';
+    if (data.suggestedCategory && categories.length > 0) {
+      const target = data.suggestedCategory.trim().toLowerCase();
+      const match = categories.find(c => 
+        c.name.toLowerCase() === target ||
+        c.name.toLowerCase().includes(target) ||
+        target.includes(c.name.toLowerCase())
+      );
+      if (match) {
+        matchedCatId = match.id.toString();
+      }
+    }
+
+    // Default to first expense category if no direct category match
+    if (!matchedCatId && categories.length > 0) {
+      const expCat = categories.find(c => c.type === 'EXPENSE');
+      matchedCatId = (expCat || categories[0]).id.toString();
+    }
+
+    setEditingId(null);
+    setFormData({
+      type: 'EXPENSE',
+      amount: data.totalAmount ? String(data.totalAmount) : '',
+      categoryId: matchedCatId,
+      date: data.date || new Date().toISOString().split('T')[0],
+      description: data.description || (data.merchant ? `${data.merchant} purchase` : 'Receipt Expense'),
+      status: 'ACTIVE',
+    });
+
+    setScannedReceiptInfo({
+      merchant: data.merchant,
+      amount: data.totalAmount,
+      date: data.date,
+      suggestedCategory: data.suggestedCategory,
+      itemsCount: data.items?.length || 0,
+      previewUrl: receiptImageBase64
+    });
+
+    setShowReceiptScanner(false);
+    setShowModal(true);
+  };
 
   // Handle targeting a specific transaction from Ctrl+K search
   useEffect(() => {
@@ -154,6 +224,7 @@ export default function Transactions({
 
       setShowModal(false);
       setEditingId(null);
+      setScannedReceiptInfo(null);
       setFormData({
         type: 'EXPENSE',
         amount: '',
@@ -474,8 +545,18 @@ export default function Transactions({
             <FileSpreadsheet size={16} /> Excel
           </button>
           <button 
+            type="button"
+            onClick={() => setShowReceiptScanner(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/80 rounded-xl transition-all shadow-xs cursor-pointer"
+            title="Take a photo of a receipt or upload an image to auto-fill transaction with Gemini AI"
+          >
+            <Camera size={16} />
+            <span>Scan Receipt</span>
+          </button>
+          <button 
             onClick={() => {
               setEditingId(null);
+              setScannedReceiptInfo(null);
               setFormData({
                 type: 'EXPENSE',
                 amount: '',
@@ -756,10 +837,60 @@ export default function Transactions({
               exit={{ opacity: 0, scale: 0.95 }}
               className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-2xl shadow-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden"
             >
-              <div className="p-6 border-b border-zinc-200 dark:border-zinc-800">
-                <h2 className="text-xl font-bold">{editingId ? 'Edit Transaction' : 'Add Transaction'}</h2>
+              <div className="p-6 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold">{editingId ? 'Edit Transaction' : 'Add Transaction'}</h2>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {editingId ? 'Update transaction details' : 'Enter manually or snap a receipt photo'}
+                  </p>
+                </div>
+                {!editingId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowModal(false);
+                      setShowReceiptScanner(true);
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800/60 transition-colors shrink-0 shadow-sm"
+                  >
+                    <Camera size={14} className="text-emerald-600 dark:text-emerald-400" />
+                    <span>Scan Receipt</span>
+                  </button>
+                )}
               </div>
               <form onSubmit={handleSubmit} className="p-6 space-y-4">
+                {scannedReceiptInfo && (
+                  <div className="p-3 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-xl flex items-start justify-between gap-3 text-xs">
+                    <div className="flex items-start gap-2.5">
+                      <div className="p-1.5 rounded-lg bg-emerald-600 text-white shrink-0 mt-0.5 shadow-sm">
+                        <Sparkles size={14} />
+                      </div>
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5 flex-wrap">
+                          <span>Receipt Parsed with Gemini</span>
+                          <span className="px-1.5 py-0.5 bg-emerald-200/80 dark:bg-emerald-900/80 text-emerald-900 dark:text-emerald-200 rounded text-[10px] font-medium">
+                            Auto-filled
+                          </span>
+                        </div>
+                        <p className="text-emerald-700 dark:text-emerald-300 text-[11px] leading-relaxed">
+                          Merchant: <span className="font-medium text-emerald-900 dark:text-emerald-100">{scannedReceiptInfo.merchant || 'Unknown'}</span>
+                          {scannedReceiptInfo.amount ? ` • Total: $${Number(scannedReceiptInfo.amount).toFixed(2)}` : ''}
+                          {scannedReceiptInfo.date ? ` • Date: ${scannedReceiptInfo.date}` : ''}
+                          {scannedReceiptInfo.itemsCount ? ` • ${scannedReceiptInfo.itemsCount} line items` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setScannedReceiptInfo(null)}
+                      className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 p-1 rounded-md"
+                      title="Dismiss receipt info"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-4">
                   <button
                     type="button"
@@ -871,7 +1002,10 @@ export default function Transactions({
                 <div className="flex gap-3 pt-4">
                   <button
                     type="button"
-                    onClick={() => setShowModal(false)}
+                    onClick={() => {
+                      setShowModal(false);
+                      setScannedReceiptInfo(null);
+                    }}
                     className="flex-1 px-4 py-2 text-sm font-medium bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl hover:bg-zinc-50 dark:hover:bg-zinc-800"
                   >
                     Cancel
@@ -893,6 +1027,14 @@ export default function Transactions({
       <ExportToast 
         toast={exportToast} 
         onClose={() => setExportToast(null)} 
+      />
+
+      {/* Receipt Camera & Scanner Modal with Gemini AI */}
+      <ReceiptScannerModal
+        isOpen={showReceiptScanner}
+        onClose={() => setShowReceiptScanner(false)}
+        categories={categories}
+        onReceiptParsed={handleReceiptParsed}
       />
     </div>
   );
